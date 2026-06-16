@@ -96,10 +96,13 @@ YEAR_CHINESE_MAP: dict[int, str] = {
 
 JIANGSU_DISCOVERY_YEARS = [2021, 2022, 2023, 2024]
 
-DATA_ATTACHMENT_EXTENSIONS = {".xlsx", ".xls", ".pdf", ".rar", ".zip"}
+DATA_ATTACHMENT_EXTENSIONS = {".xlsx", ".xls", ".pdf", ".rar", ".zip", ".jpg", ".jpeg", ".png"}
 CONTROL_EXTRA_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 NON_IMPORTABLE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
-UI_ASSET_MARKERS = ("icon-", "logo", "resource-", "print.png", "wx.jpg", "school-logo", "/images/")
+UI_ASSET_MARKERS = (
+    "icon-", "logo", "resource-", "print.png", "wx.jpg", "school-logo",
+    "/images/", "/img/", "/imgs/", "erweima", "qrcode", "banner",
+)
 
 
 def filter_data_attachments(
@@ -108,8 +111,6 @@ def filter_data_attachments(
 ) -> list[dict[str, str]]:
     """过滤公告附件，保留数据文件，去掉站点图标。"""
     allowed = set(DATA_ATTACHMENT_EXTENSIONS)
-    if data_type == "control":
-        allowed |= CONTROL_EXTRA_EXTENSIONS
 
     filtered: list[dict[str, str]] = []
     seen: set[str] = set()

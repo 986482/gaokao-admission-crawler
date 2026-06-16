@@ -22,6 +22,7 @@ PROVINCE_DEFAULT_QUERY_MODE: dict[str, str] = {
     "福建": "score",
     "河北": "score",
     "湖北": "unsupported_pdf_or_image",
+    "新疆": "mixed",
 }
 
 SCORE_QUERY_UNAVAILABLE_MSG = (

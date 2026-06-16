@@ -17,6 +17,18 @@ from typing import Any
 
 from config import OCR_CACHE_DIR
 
+# ── Windows: 预加载 torch DLL 目录，避免 paddleocr 导入失败 ──────────
+if os.name == "nt":
+    import sysconfig
+
+    _site_packages = sysconfig.get_path("purelib")
+    _torch_lib = Path(_site_packages) / "torch" / "lib"
+    if _torch_lib.is_dir():
+        try:
+            os.add_dll_directory(str(_torch_lib))
+        except OSError:
+            pass
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_OCR_ENGINE = "paddle"
@@ -51,6 +63,15 @@ def normalize_ocr_engine(engine: str | None) -> str:
 
 
 def paddleocr_available() -> bool:
+    # Windows: ensure torch DLL dir is in search path before importing paddleocr
+    if os.name == "nt":
+        import sysconfig
+        _torch_lib = Path(sysconfig.get_path("purelib")) / "torch" / "lib"
+        if _torch_lib.is_dir():
+            try:
+                os.add_dll_directory(str(_torch_lib))
+            except OSError:
+                pass
     try:
         import paddleocr  # noqa: F401
 
@@ -144,6 +165,8 @@ def get_ocr_engine(engine: str | None = None) -> Any:
         init_kwargs: dict[str, Any] = {
             "lang": "ch",
             "enable_mkldnn": False,
+            # 外部分已做缩放，提高内部检测上限避免二次压缩
+            "det_limit_side_len": 10000,
         }
         try:
             inst = PaddleOCR(
@@ -338,13 +361,16 @@ def _normalize_paddle_output(raw: Any) -> list[dict[str, Any]]:
 
 def _run_paddle_predict(ocr_engine: Any, prepared_path: Path) -> list[dict[str, Any]]:
     img = str(prepared_path)
+    # 优先用 ocr()（兼容性更好，结果更稳定）；predict() 为 PaddleOCR 3.x+ 新 API
+    raw = ocr_engine.ocr(img, cls=False)
+    if raw:
+        return _normalize_paddle_output(raw)
+    # fallback: predict() API（PaddleOCR >= 3.0 可能仅支持 predict）
     if hasattr(ocr_engine, "predict"):
         raw = list(ocr_engine.predict(img))
         if raw:
             return _items_from_modern_page(raw[0])
-        return []
-    raw = ocr_engine.ocr(img, cls=False)
-    return _normalize_paddle_output(raw)
+    return []
 
 
 def _items_from_rapidocr_result(result: Any) -> list[dict[str, Any]]:

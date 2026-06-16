@@ -25,6 +25,7 @@ PROVINCE_SOURCE_TYPES: dict[str, list[SourceType]] = {
     "湖南": [SourceType.SEED_ONLY],
     "辽宁": [SourceType.SEED_ONLY],
     "重庆": [SourceType.SEED_ONLY],
+    "新疆": [SourceType.HTML_LIST],
 }
 
 PROVINCE_DEFAULT_ACCESS_STATUS: dict[str, AccessStatus] = {
@@ -39,6 +40,7 @@ PROVINCE_DEFAULT_ACCESS_STATUS: dict[str, AccessStatus] = {
     "hunan": AccessStatus.UNKNOWN,
     "liaoning": AccessStatus.UNKNOWN,
     "chongqing": AccessStatus.UNKNOWN,
+    "xinjiang": AccessStatus.AVAILABLE,
 }
 
 PROVINCE_NAME_TO_DEFAULT_STATUS: dict[str, AccessStatus] = {
@@ -53,6 +55,7 @@ PROVINCE_NAME_TO_DEFAULT_STATUS: dict[str, AccessStatus] = {
     "湖南": AccessStatus.UNKNOWN,
     "辽宁": AccessStatus.UNKNOWN,
     "重庆": AccessStatus.UNKNOWN,
+    "新疆": AccessStatus.AVAILABLE,
 }
 
 

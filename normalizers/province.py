@@ -20,6 +20,9 @@ PROVINCE_ALIASES: dict[str, str] = {
     "河北省": "河北",
     "hb": "河北",
     "hebei": "河北",
+    "新疆": "新疆",
+    "xj": "新疆",
+    "xinjiang": "新疆",
 }
 
 

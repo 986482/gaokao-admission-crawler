@@ -33,7 +33,8 @@ OCR_SOURCE_PREFIX = "ocr_experimental:"
 OCR_RAW_DIR = CLEANED_DIR / "ocr_raw"
 OCR_PREVIEW_DIR = CLEANED_DIR / "ocr_preview"
 OCR_TMP_DIR = CLEANED_DIR / "ocr_tmp"
-OCR_MAX_SIDE_PX = 1400
+OCR_MAX_SIDE_PX = 8000
+OCR_MIN_WIDTH_PX = 1000
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg"}
 
@@ -53,6 +54,28 @@ HUBEI_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "notes": ("备注",),
 }
 
+# ── 新疆（旧高考·文理分科）图片表格列 ──────────────────────────────
+# 列顺序：院校代号 | 院校名称 | 计划数 | 投档人数 | 最高投档分 | 总分 | 语文 | 综合 | 数学 | 平均投档分
+XINJIANG_HEADER_MARKERS = (
+    "院校代号",
+    "院校名称",
+    "总分",
+    "投档",
+)
+
+XINJIANG_COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
+    "school_code": ("院校代号", "代号"),
+    "school_name": ("院校名称", "院校"),
+    "planned_count": ("计划数", "计划"),
+    "admitted_count": ("投档人数", "录取人数"),
+    "max_score": ("最高投档分", "最高分"),
+    "min_score": ("总分", "投档线", "投档分", "投档最低分", "最低投档分"),
+    "yuwen": ("语文",),
+    "zonghe": ("综合", "文综", "理综"),
+    "shuxue": ("数学",),
+    "avg_score": ("平均投档分", "平均分"),
+}
+
 # parse_image_table 湖北 school 输出列（与 SCHOOL_COLUMNS 对齐，notes 供审计）
 HUBEI_SCHOOL_OUTPUT_COLUMNS = (
     "year",
@@ -65,6 +88,20 @@ HUBEI_SCHOOL_OUTPUT_COLUMNS = (
     "min_score",
     "admission_category",
     "notes",
+)
+
+# 新疆投档表列（从左到右顺序），无表头时用于动态 x 聚类映射
+XINJIANG_COLUMN_ORDER = (
+    "school_code",     # 0  院校代号
+    "school_name",     # 1  院校名称
+    "planned_count",   # 2  计划数
+    "admitted_count",  # 3  投档人数
+    "max_score",       # 4  最高投档分
+    "min_score",       # 5  总分（投档线）
+    "yuwen",           # 6  语文
+    "zonghe",          # 7  综合
+    "shuxue",          # 8  数学
+    "avg_score",       # 9  平均投档分
 )
 
 
@@ -203,7 +240,10 @@ def _normalize_paddle_output(raw: Any) -> list[dict[str, Any]]:
 
 
 def _prepare_image_for_ocr(image_path: Path) -> Path:
-    """过大图片在 Windows CPU 上易触发 Paddle 原生崩溃，先等比缩小。"""
+    """过大图片在 Windows CPU 上易触发 Paddle 原生崩溃，先等比缩小。
+
+    同时保证最小宽度（≥ OCR_MIN_WIDTH_PX）以免中文 OCR 精度骤降。
+    """
     try:
         from PIL import Image
     except ImportError:
@@ -215,6 +255,10 @@ def _prepare_image_for_ocr(image_path: Path) -> Path:
             if longest <= OCR_MAX_SIDE_PX:
                 return image_path
             scale = OCR_MAX_SIDE_PX / longest
+            new_width = int(width * scale)
+            # 防止窄表格缩放后中文无法识别
+            if new_width < OCR_MIN_WIDTH_PX:
+                scale = OCR_MIN_WIDTH_PX / width
             new_size = (int(width * scale), int(height * scale))
             OCR_TMP_DIR.mkdir(parents=True, exist_ok=True)
             out_path = OCR_TMP_DIR / f"{image_path.stem}_ocr.jpg"
@@ -251,8 +295,16 @@ def _run_paddle_ocr(
 def _cluster_rows(
     boxes: list[dict[str, Any]],
     *,
-    y_tolerance: float = 18.0,
+    y_tolerance: float | None = None,
 ) -> list[list[dict[str, Any]]]:
+    # 容差自适应：宽图（如新疆竖表）用较大容差避免院校名与代号被拆开
+    if y_tolerance is None:
+        if boxes:
+            xs = [b["x_center"] for b in boxes if b["x_center"] > 0]
+            x_range = max(xs) - min(xs) if xs else 400
+            y_tolerance = 25.0 if x_range > 250 else 18.0
+        else:
+            y_tolerance = 18.0
     if not boxes:
         return []
     sorted_boxes = sorted(boxes, key=lambda b: (b["y_center"], b["x_center"]))
@@ -279,14 +331,36 @@ def _row_text(row: list[dict[str, Any]]) -> str:
     return " ".join(cell["text"] for cell in row)
 
 
-def _detect_header_row_index(rows: list[list[dict[str, Any]]]) -> int | None:
+def _get_header_markers(province: str | None = None) -> tuple[str, ...]:
+    """按省份返回表头识别标记。"""
+    if province == "新疆":
+        return XINJIANG_HEADER_MARKERS
+    return HUBEI_HEADER_MARKERS
+
+
+def _get_column_aliases(province: str | None = None) -> dict[str, tuple[str, ...]]:
+    """按省份返回列别名映射。"""
+    if province == "新疆":
+        return XINJIANG_COLUMN_ALIASES
+    return HUBEI_COLUMN_ALIASES
+
+
+def _detect_header_row_index(
+    rows: list[list[dict[str, Any]]],
+    province: str | None = None,
+) -> int | None:
+    markers = _get_header_markers(province)
     for idx, row in enumerate(rows[:12]):
         text = _row_text(row)
-        if "湖北省" in text and "投档" in text:
+        # 跳过标题行（含省份名/公告标题）
+        if any(
+            kw in text
+            for kw in ("自治区", "投档情况", "普通高校招生", "平行志愿投档线", "末位投档")
+        ):
             continue
-        if sum(1 for marker in HUBEI_HEADER_MARKERS if marker in text) >= 2:
+        if sum(1 for marker in markers if marker in text) >= 2:
             return idx
-        if "院校" in text and ("投档" in text or "代号" in text):
+        if "院校" in text and ("投档" in text or "代号" in text or "总分" in text):
             return idx
     return None
 
@@ -374,17 +448,22 @@ def _rows_to_hubei_dataframe(
     return pd.DataFrame(records)
 
 
-def _assign_columns(header_row: list[dict[str, Any]], data_row: list[dict[str, Any]]) -> dict[str, str]:
+def _assign_columns(
+    header_row: list[dict[str, Any]],
+    data_row: list[dict[str, Any]],
+    province: str | None = None,
+) -> dict[str, str]:
     """按表头 x 中心对齐数据单元格。"""
     headers = [(cell["text"].strip(), cell["x_center"]) for cell in header_row]
+    aliases = _get_column_aliases(province)
     values: dict[str, str] = {}
     for cell in data_row:
         if not headers:
             break
         nearest = min(headers, key=lambda h: abs(h[1] - cell["x_center"]))
         header_text = nearest[0]
-        for canonical, aliases in HUBEI_COLUMN_ALIASES.items():
-            if any(alias in header_text for alias in aliases):
+        for canonical, alias_list in aliases.items():
+            if any(alias in header_text for alias in alias_list):
                 values[canonical] = cell["text"].strip()
                 break
     return values
@@ -477,6 +556,128 @@ def _save_ocr_audit(image_path: Path, ocr_items: list[dict[str, Any]], df: pd.Da
     return str(raw_path)
 
 
+def _cluster_x_positions(
+    ocr_items: list[dict[str, Any]],
+    *,
+    min_samples: int = 2,
+    x_tolerance: float = 20.0,
+) -> list[float]:
+    """对 OCR 条目的 x 中心做一维聚类，返回排序后的聚类中心列表。"""
+    xs = sorted(item["x_center"] for item in ocr_items if item["x_center"] > 0)
+    if not xs:
+        return []
+    clusters: list[list[float]] = []
+    for x in xs:
+        placed = False
+        for cluster in clusters:
+            if abs(x - (sum(cluster) / len(cluster))) <= x_tolerance:
+                cluster.append(x)
+                placed = True
+                break
+        if not placed:
+            clusters.append([x])
+    centers = [sum(c) / len(c) for c in clusters if len(c) >= min_samples]
+    centers.sort()
+    return centers
+
+
+def _assign_columns_by_x_order(
+    row: list[dict[str, Any]],
+    x_centers: list[float],
+) -> dict[str, str]:
+    """按 x 聚类中心顺序匹配列（左→右），取最近邻。"""
+    values: dict[str, str] = {}
+    if len(x_centers) < 3:
+        return values
+    for cell in row:
+        cx = cell["x_center"]
+        nearest_idx = min(range(len(x_centers)), key=lambda i: abs(x_centers[i] - cx))
+        if nearest_idx < len(XINJIANG_COLUMN_ORDER):
+            dist = abs(x_centers[nearest_idx] - cx)
+            min_gap = min(
+                x_centers[i+1] - x_centers[i] for i in range(len(x_centers)-1)
+            ) if len(x_centers) > 1 else 50.0
+            if dist < min_gap * 1.2:
+                col_name = XINJIANG_COLUMN_ORDER[nearest_idx]
+                if col_name not in values:
+                    values[col_name] = cell["text"].strip()
+    return values
+
+
+def _rows_to_xinjiang_dataframe(
+    rows: list[list[dict[str, Any]]],
+    *,
+    year: int,
+    province: str,
+    subject_type: str | None,
+    batch: str,
+    header_idx: int | None,
+) -> pd.DataFrame:
+    """新疆投档表 OCR 行 → DataFrame，兼容无表头场景。"""
+    records: list[dict[str, Any]] = []
+    all_items = [item for row in rows for item in row]
+
+    start_idx = (header_idx + 1) if header_idx is not None else 0
+    x_centers = _cluster_x_positions(all_items) if header_idx is None else []
+
+    for row in rows[start_idx:]:
+        text_line = _row_text(row)
+        if not text_line.strip():
+            continue
+        if any(marker in text_line for marker in ("说明", "备注：", "合计", "单位：")):
+            continue
+
+        if header_idx is not None:
+            mapped = _assign_columns(rows[header_idx], row, province=province)
+        else:
+            mapped = _assign_columns_by_x_order(row, x_centers)
+
+        school_name = mapped.get("school_name", "")
+        school_code = mapped.get("school_code", "")
+        if not school_name and not school_code:
+            continue
+
+        # ── 智能分数列推断 ──────────────────────────────────────
+        # 无表头时，x 位置映射的 min_score 可能指向错误的列。
+        # 遍历所有数值列，优先选 250~750 范围（投档线），
+        # 避开 <100（计划数/投档人数）和 <200（单科成绩）。
+        score = None
+        score_candidates: list[tuple[float, str]] = []
+        for key in ("min_score", "max_score", "avg_score", "planned_count",
+                     "admitted_count", "yuwen", "zonghe", "shuxue"):
+            val = _parse_min_score(mapped.get(key, ""))
+            if val is not None:
+                score_candidates.append((val, key))
+        if score_candidates:
+            # 优先：250~750 范围（真实投档线）
+            in_range = [(v, k) for v, k in score_candidates if 250 <= v <= 750]
+            if in_range:
+                score, _ = in_range[0]
+            else:
+                # 其次：200~800（放宽容差）
+                wide = [(v, k) for v, k in score_candidates if 200 <= v <= 800]
+                if wide:
+                    score, _ = wide[0]
+                else:
+                    # 兜底：用位置映射的值
+                    score, _ = score_candidates[0]
+
+        records.append(
+            {
+                "year": year,
+                "province": province,
+                "school_code": school_code,
+                "school_name": normalize_school_name(school_name) if school_name else school_code,
+                "subject_type": normalize_subject_type(subject_type) if subject_type else subject_type,
+                "batch": batch,
+                "min_score": score,
+                "admission_category": "普通类",
+                "notes": None,
+            }
+        )
+    return pd.DataFrame(records)
+
+
 def _rows_to_dataframe(
     rows: list[list[dict[str, Any]]],
     header_idx: int,
@@ -494,7 +695,31 @@ def _rows_to_dataframe(
             continue
         if any(marker in text_line for marker in ("说明", "备注：", "合计", "单位：")):
             continue
-        mapped = _assign_columns(header_row, row)
+        mapped = _assign_columns(header_row, row, province=province)
+        # 新疆：必须有院校名称或院校代号 + 总分
+        if province == "新疆":
+            if not mapped.get("school_name") and not mapped.get("school_code"):
+                continue
+            school_name = mapped.get("school_name") or mapped.get("school_code") or ""
+            school_code = mapped.get("school_code") or school_name
+            score = _parse_min_score(mapped.get("min_score", ""))
+            if score is None and not school_name:
+                continue
+            records.append(
+                {
+                    "year": year,
+                    "province": province,
+                    "school_code": school_code,
+                    "school_name": normalize_school_name(school_name),
+                    "subject_type": normalize_subject_type(subject_type) if subject_type else subject_type,
+                    "batch": batch,
+                    "min_score": score,
+                    "admission_category": "普通类",
+                    "notes": None,
+                }
+            )
+            continue
+        # 通用路径（非新疆/非湖北）
         if not mapped.get("min_score") and not mapped.get("major_group_name"):
             continue
         group_name = mapped.get("major_group_name") or mapped.get("school_code") or ""
@@ -626,8 +851,18 @@ def parse_image_table(
             subject_type=resolved_subject,
             batch=resolved_batch,
         )
+    elif province == "新疆":
+        header_idx = _detect_header_row_index(rows, province=province)
+        df = _rows_to_xinjiang_dataframe(
+            rows,
+            year=year,
+            province=province,
+            subject_type=resolved_subject,
+            batch=resolved_batch,
+            header_idx=header_idx,
+        )
     else:
-        header_idx = _detect_header_row_index(rows)
+        header_idx = _detect_header_row_index(rows, province=province)
         if header_idx is None:
             raw_path = _save_ocr_audit(path, ocr_items, pd.DataFrame())
             return ImageTableParseResult(

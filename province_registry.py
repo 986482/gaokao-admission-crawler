@@ -17,6 +17,7 @@ from provinces.liaoning import LiaoningPlugin
 from provinces.henan import HenanPlugin
 from provinces.jiangsu import JiangsuPlugin
 from provinces.shandong import ShandongPlugin
+from provinces.xinjiang import XinjiangPlugin
 from provinces.zhejiang import ZhejiangPlugin
 from normalizers.province import normalize_province
 from services.school_query_mode import PROVINCE_DEFAULT_QUERY_MODE
@@ -33,6 +34,7 @@ PROVINCES: dict[str, ProvincePlugin] = {
     "湖南": HunanPlugin(),
     "辽宁": LiaoningPlugin(),
     "重庆": ChongqingPlugin(),
+    "新疆": XinjiangPlugin(),
 }
 
 

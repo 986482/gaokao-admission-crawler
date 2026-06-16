@@ -14,6 +14,7 @@ SOURCE_AWARE_PROVINCES: tuple[str, ...] = (
     "湖南",
     "辽宁",
     "重庆",
+    "新疆",
 )
 
 STABLE_VERSION_NOTE = (
